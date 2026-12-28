@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 import CancelIcon from '~/public/icons/cancel.svg';
 import { Button } from '~/components/ui/button';
@@ -11,6 +11,31 @@ import Image from 'next/image';
 import Tag from './ui/Tag';
 import StyledMarkdown from '~/components/StyledMarkdown';
 
+const DIALOG_TITLE_ID = 'tooling-detail-modal-title';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'textarea:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).filter((element) => {
+    if (element.getAttribute('aria-hidden') === 'true') {
+      return false;
+    }
+    if (element.tabIndex < 0) {
+      return false;
+    }
+    return element.getClientRects().length > 0;
+  });
+}
+
 export default function ToolingDetailModal({
   tool,
   bowtieData,
@@ -20,6 +45,9 @@ export default function ToolingDetailModal({
   bowtieData?: BowtieData | null;
   onClose: () => void;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     document.body.classList.add('no-scroll');
     return () => {
@@ -28,35 +56,133 @@ export default function ToolingDetailModal({
   }, []);
 
   useEffect(() => {
-    const clickEsc = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
+    previouslyFocusedRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+
+    const dialog = dialogRef.current;
+    if (dialog) {
+      const focusableElements = getFocusableElements(dialog);
+      (focusableElements[0] ?? dialog).focus();
+    }
+
+    return () => {
+      const previouslyFocused = previouslyFocusedRef.current;
+      if (previouslyFocused && document.contains(previouslyFocused)) {
+        previouslyFocused.focus();
       }
     };
-    document.addEventListener('keydown', clickEsc);
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+        return;
+      }
+
+      if (event.key !== 'Tab') {
+        return;
+      }
+
+      const dialog = dialogRef.current;
+      if (!dialog) {
+        return;
+      }
+
+      const focusableElements = getFocusableElements(dialog);
+      if (focusableElements.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+      const activeElement = document.activeElement;
+      const focusIsInsideDialog =
+        activeElement instanceof Node && dialog.contains(activeElement);
+
+      if (event.shiftKey) {
+        if (
+          !focusIsInsideDialog ||
+          activeElement === firstElement ||
+          activeElement === dialog
+        ) {
+          event.preventDefault();
+          lastElement.focus();
+        }
+        return;
+      }
+
+      if (
+        !focusIsInsideDialog ||
+        activeElement === lastElement ||
+        activeElement === dialog
+      ) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('keydown', clickEsc);
+      document.removeEventListener('keydown', handleKeyDown);
     };
   }, [onClose]);
+
+  useEffect(() => {
+    const handleFocusIn = (event: FocusEvent) => {
+      const dialog = dialogRef.current;
+      if (!dialog) {
+        return;
+      }
+
+      const target = event.target;
+      if (target instanceof Node && dialog.contains(target)) {
+        return;
+      }
+
+      const focusableElements = getFocusableElements(dialog);
+      (focusableElements[0] ?? dialog).focus();
+    };
+
+    document.addEventListener('focusin', handleFocusIn);
+    return () => {
+      document.removeEventListener('focusin', handleFocusIn);
+    };
+  }, []);
 
   return (
     <div className='fixed inset-0 flex items-center justify-center z-[200] overflow-x-hidden'>
       <div
         className='fixed inset-0 bg-black opacity-50'
         onClick={onClose}
+        aria-hidden='true'
       ></div>
       <div
+        ref={dialogRef}
+        role='dialog'
+        aria-modal='true'
+        aria-labelledby={DIALOG_TITLE_ID}
+        tabIndex={-1}
         className='bg-white dark:bg-slate-800 rounded-lg p-8 max-w-full lg:max-w-4xl w-10/12 lg:w-full relative top-8 z-50 max-h-[80vh] overflow-y-auto'
         style={{ overflowWrap: 'anywhere' }}
       >
         <div className='flex justify-end absolute top-0 right-0 mt-6 mr-6'>
           <Button
+            type='button'
             onClick={onClose}
             variant='ghost'
             size='icon'
             className='text-gray-500 hover:text-gray-300'
+            aria-label='Close modal'
           >
-            <CancelIcon className='fill-current stroke-current w-4 h-4' />
+            <CancelIcon
+              className='fill-current stroke-current w-4 h-4'
+              aria-hidden='true'
+            />
           </Button>
         </div>
         <div className='mt-4 flex flex-row items-center justify-start gap-2'>
@@ -72,7 +198,10 @@ export default function ToolingDetailModal({
             </div>
           )}
           <div>
-            <h2 className='text-h4 font-bold flex items-center gap-x-2'>
+            <h2
+              id={DIALOG_TITLE_ID}
+              className='text-h4 font-bold flex items-center gap-x-2'
+            >
               {tool.name}
               {tool.status === 'obsolete' && (
                 <Tag intent='error'>{tool.status}</Tag>
